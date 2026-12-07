@@ -88,9 +88,9 @@ if zip_file and st.button("🚀 Analizar .ZIP y Autocompletar Todo"):
                     exif_str = extraer_exif_basico(pil_img)
                     
                     img = ImageOps.exif_transpose(pil_img)
-                    img.thumbnail((650, 650))
+                    img.thumbnail((380, 380))
                     buf = io.BytesIO()
-                    img.convert("RGB").save(buf, format="JPEG", quality=75)
+                    img.convert("RGB").save(buf, format="JPEG", quality=50)
                     
                     prompt_parts.append(f"Archivo: {name} | Metadatos EXIF: {exif_str}")
                     prompt_parts.append(types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg"))
