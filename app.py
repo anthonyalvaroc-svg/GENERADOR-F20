@@ -9,14 +9,9 @@ from google.genai import types
 from pydantic import BaseModel
 
 st.set_page_config(page_title="Generador F20 - Aterramiento", layout="wide")
-st.title("⚡ Automatización F20: Informe Puntual (14 a 30 Fotos)")
+st.title("⚡ Automatización F20: Detección Automática desde .ZIP")
 
-api_key = st.secrets.get("GEMINI_API_KEY") or os.environ.get("GEMINI_API_KEY")
-if not api_key:
-    st.error("❌ Falta configurar GEMINI_API_KEY en Settings -> Secrets.")
-    st.stop()
-
-client = genai.Client(api_key=api_key)
+client = genai.Client()
 
 class DatosDetectados(BaseModel):
     nombre_sitio: str
@@ -59,47 +54,29 @@ def extraer_exif_basico(img: Image.Image) -> str:
                 info.append(f"{tag}: {val}")
     return " | ".join(info)
 
-def buscar_imagen_bytes(nombre_buscado: str, dic_full: dict, dic_base: dict):
-    if not nombre_buscado:
-        return None
-    clave = nombre_buscado.strip().lower()
-    if clave in dic_full:
-        return dic_full[clave]
-    base = os.path.basename(clave)
-    if base in dic_base:
-        return dic_base[base]
-    return None
+zip_file = st.file_uploader("📂 Sube el archivo .ZIP de la intervención (detectará sitio, fechas, dirección y fotos)", type=["zip"])
 
-col_up, col_cfg = st.columns([2, 1])
-with col_up:
-    zip_file = st.file_uploader("📂 Sube el archivo .ZIP de la intervención", type=["zip"])
-with col_cfg:
-    max_fotos = st.slider("🎯 Tope máximo de fotos puntuales (Mín. 14 - Máx. 30)", min_value=14, max_value=30, value=22, step=2)
-
-if zip_file and st.button("🚀 Analizar .ZIP y Seleccionar Fotos Puntuales"):
-    with st.spinner("Extrayendo datos, evaluando frentes de trabajo y seleccionando entre 14 y 30 evidencias puntuales..."):
+if zip_file and st.button("🚀 Analizar .ZIP y Autocompletar Todo"):
+    with st.spinner("Extrayendo metadatos, leyendo Timestamp Camera y seleccionando fotos clave (14 a 30)..."):
         zip_bytes = zip_file.read()
-        imagenes_full = {}
-        imagenes_base = {}
+        imagenes_dict = {}
         textos_internos = []
         
         prompt_parts = [
-            f"Actúa como ingeniero de telecomunicaciones. Nombre del ZIP: '{zip_file.name}'. "
+            f"Actúa como ingeniero de telecomunicaciones. Nombre del archivo ZIP subido: '{zip_file.name}'. "
             "Actividad: SUMINISTRO E INSTALACIÓN DE ATERRAMIENTO (CABLE DE BAJADA, ATERRAMIENTOS, BARRAS). "
-            "1) DETECTA AUTOMÁTICAMENTE desde el nombre del ZIP, notas internas, EXIF y marcas de Timestamp Camera en las fotos: "
+            "1) DETECTA AUTOMÁTICAMENTE desde el nombre del ZIP, notas internas, metadatos EXIF y marcas de agua de Timestamp Camera en las fotos: "
             "Nombre del Sitio, Código Siterra, Dirección y Coordenadas, Distrito, Provincia, Departamento, Tipo de Torre, Altura, Tipo de Sitio, Ticket, "
             "Fecha Inicio (foto más antigua), Fecha Término (foto más reciente), Horas y Días de ejecución. Si algún dato no aparece, pon '[COMPLETAR]'. "
-            "2) SELECCIÓN PUNTUAL DE FOTOS (MÍNIMO 14 FOTOS Y MÁXIMO {max_fotos} FOTOS SEGÚN LO AMERITEN LOS TRABAJOS): "
-            "Evalúa la magnitud y variedad de frentes de trabajo en el ZIP (cantidad de pozos, barras equipotenciales, bajadas, soldaduras, mediciones). "
-            "Descarta fotos repetidas, borrosas o irrelevantes. Selecciona SOLO las evidencias puntuales más claras (entre 14 y {max_fotos} fotos) "
-            "distribuidas ordenadamente en los 7 bloques: "
-            "1=Panorámica del Site, 2=Site General, 3=Equipos, 4=Antes, 5=Proceso de Instalación, "
-            "6=Después (Aterramientos y Barras Instaladas), 7=Finales Panorámicas. "
-            "Marca incluir=true en todas las seleccionadas. "
-            "Cuando 2 fotos complementen una misma partida o detalle (ej. detalle de unión/soldadura + fijación, o dos vistas de una misma barra/pozo), "
-            "marca combinar_con_siguiente=true en la primera de ellas para agruparlas lado a lado en un mismo cuadro. "
-            "Usa códigos numéricos correlativos por bloque (1.01, 1.02, 2.01...) y descripciones técnicas breves EN MAYÚSCULAS. "
-            "En 'archivo' pon el nombre exacto del archivo listado. "
+            "2) SELECCIÓN PUNTUAL DE FOTOS (MÍNIMO 14 FOTOS Y MÁXIMO 30 FOTOS): "
+            "Evalúa la complejidad y variedad de frentes de trabajo del ZIP. Si los trabajos lo ameritan (varios pozos, barras, bajadas, soldaduras), "
+            "selecciona entre 14 y 30 fotos puntuales con incluir=True; descarta fotos repetidas o borrosas con incluir=False. "
+            "Clasifica en los 7 bloques: 1=Panorámica Site, 2=Site General, 3=Equipos, 4=Antes, 5=Proceso Instalación, "
+            "6=Después (Aterramientos y Barras), 7=Finales Panorámicas. "
+            "Usa códigos numéricos correlativos por bloque (1.01, 1.02, 2.01...) y descripciones técnicas breves en MAYÚSCULAS. "
+            "IMPORTANTE: En el campo 'archivo', pon EXACTAMENTE el nombre de archivo tal como te lo entrego. "
+            "Cuando dos fotos complementen una misma partida o detalle (ej. vista general + detalle de unión/barra), marca combinar_con_siguiente=True "
+            "en la primera de ellas para colocar 2 fotos lado a lado en el mismo cuadro. "
             "3) REDACTA V1 (3 párrafos en MAYÚSCULAS) y V2 (3 párrafos en MAYÚSCULAS)."
         ]
 
@@ -114,27 +91,25 @@ if zip_file and st.button("🚀 Analizar .ZIP y Seleccionar Fotos Puntuales"):
                         pass
                 elif name.lower().endswith((".jpg", ".jpeg", ".png", ".webp")):
                     raw = z.read(name)
-                    imagenes_full[name.lower()] = raw
-                    imagenes_base[os.path.basename(name).lower()] = raw
+                    imagenes_dict[name] = raw
+                    base_name = os.path.basename(name)
+                    imagenes_dict[base_name] = raw
                     
                     pil_img = Image.open(io.BytesIO(raw))
                     exif_str = extraer_exif_basico(pil_img)
                     
                     img = ImageOps.exif_transpose(pil_img)
-                    img.thumbnail((360, 360))
+                    img.thumbnail((380, 380))
                     buf = io.BytesIO()
                     img.convert("RGB").save(buf, format="JPEG", quality=50)
                     
-                    prompt_parts.append(f"Archivo: {name} | EXIF: {exif_str}")
+                    prompt_parts.append(f"Archivo: {base_name} | Metadatos EXIF: {exif_str}")
                     prompt_parts.append(types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg"))
 
         if textos_internos:
-            prompt_parts.append("Archivos de texto en el ZIP:
-" + "
-".join(textos_internos))
+            prompt_parts.append("Archivos de texto encontrados en el ZIP:\n" + "\n".join(textos_internos))
 
-        st.session_state["imagenes_full"] = imagenes_full
-        st.session_state["imagenes_base"] = imagenes_base
+        st.session_state["imagenes_dict"] = imagenes_dict
 
         resp = client.models.generate_content(
             model="gemini-3.5-flash-lite",
@@ -151,9 +126,9 @@ if "resultado" in st.session_state:
     res = st.session_state["resultado"]
     ds = res["datos_sitio"]
     
-    st.success("✅ Selección puntual completada. Revisa los datos y marca/desmarca qué fotos incluir:")
+    st.success("✅ Datos extraídos automáticamente. Verifica o ajusta cualquier campo si es necesario:")
     
-    with st.expander("📋 Sección I, III y IV: Datos del Sitio y Fechas (Editable)", expanded=True):
+    with st.expander("📋 Sección I, III y IV: Datos Detectados del Sitio y Fechas (Editable)", expanded=True):
         c1, c2, c3 = st.columns(3)
         sitio = c1.text_input("Nombre del Sitio", ds["nombre_sitio"])
         siterra = c2.text_input("Código Siterra", ds["codigo_siterra"])
@@ -178,17 +153,17 @@ if "resultado" in st.session_state:
         h_apertura = c13.text_input("Hora Apertura", ds["hora_apertura"])
         h_cierre = c14.text_input("Hora Cierre", ds["hora_cierre"])
         
-        st.info("ℹ️ **Sección II (Datos del Proveedor):** Se mantendrán intactos los datos fijos de tu plantilla (`C9`, `H9`, `C10`, `H10`, `K10`).")
+        st.info("ℹ️ **Sección II (Datos del Proveedor):** Se mantendrán automáticamente los datos fijos de tu plantilla base (`C9`, `H9`, `C10`, `H10`, `K10`).")
 
     st.subheader("📝 Sección V: Textos Técnicos")
-    v1_edit = st.text_area("V1. Antecedentes y Acciones Correctivas", "\n".join(res["v1_lineas"]), height=110)
-    v2_edit = st.text_area("V2. Acciones Preventivas Futuras", "\n".join(res["v2_lineas"]), height=95)
+    v1_edit = st.text_area("V1. Antecedentes y Acciones Correctivas", "\n".join(res["v1_lineas"]), height=120)
+    v2_edit = st.text_area("V2. Acciones Preventivas Futuras", "\n".join(res["v2_lineas"]), height=100)
 
-    st.subheader("🖼️ Sección VI: Fotos Puntuales Seleccionadas (14 a 30 fotos)")
-    st.caption("Marca 'incluir' para las fotos que irán al informe y 'combinar_con_siguiente' para unir 2 fotos lado a lado en un mismo cuadro.")
+    st.subheader("🖼️ Sección VI: Selección de Fotos Puntuales (14 a 30 fotos)")
+    max_fotos = st.slider("Tope máximo de fotos puntuales a incluir en el Excel:", min_value=14, max_value=30, value=24)
     fotos_editadas = st.data_editor(res["fotos"], num_rows="dynamic", use_container_width=True)
 
-    if st.button("📥 Generar y Descargar Excel F20"):
+    if st.button("📥 Generar y Descargar Excel F20 Final"):
         wb = openpyxl.load_workbook("plantilla_f20.xlsx")
         ws = wb.active
         ws._images.clear()
@@ -207,7 +182,9 @@ if "resultado" in st.session_state:
         for idx, linea in enumerate(v2_edit.split("\n")[:3]):
             ws[f"A{21+idx}"] = linea.strip().upper()
 
-        fotos_activas = [f for f in fotos_editadas if f.get("incluir", True)]
+        fotos_activas = [f for f in fotos_editadas if f.get("incluir", True)][:max_fotos]
+        if len(fotos_activas) < 14 and len(fotos_editadas) >= 14:
+            fotos_activas = fotos_editadas[:14]
 
         cuadros = []
         i = 0
@@ -216,15 +193,15 @@ if "resultado" in st.session_state:
             if actual.get("combinar_con_siguiente") and i + 1 < len(fotos_activas):
                 siguiente = fotos_activas[i + 1]
                 cuadros.append({
-                    "codigo": str(actual["codigo"]).strip(),
-                    "descripcion": str(actual["descripcion"]).strip().upper(),
+                    "codigo": str(actual["codigo"]).upper(),
+                    "descripcion": str(actual["descripcion"]).upper(),
                     "archivos": [actual["archivo"], siguiente["archivo"]]
                 })
                 i += 2
             else:
                 cuadros.append({
-                    "codigo": str(actual["codigo"]).strip(),
-                    "descripcion": str(actual["descripcion"]).strip().upper(),
+                    "codigo": str(actual["codigo"]).upper(),
+                    "descripcion": str(actual["descripcion"]).upper(),
                     "archivos": [actual["archivo"]]
                 })
                 i += 1
@@ -238,10 +215,11 @@ if "resultado" in st.session_state:
         thin = Side(border_style="thin", color="000000")
         border_all = Border(left=thin, right=thin, top=thin, bottom=thin)
         fill_item = PatternFill(start_color="D9E1F2", end_color="D9E1F2", fill_type="solid")
-        font_item = Font(name="Calibri", size=8, bold=True)
+        font_item = Font(name="Calibri", size=9, bold=True)
+
+        imagenes_lookup = {k.lower(): v for k, v in st.session_state["imagenes_dict"].items()}
 
         fila_actual = 27
-        fotos_insertadas = 0
         for idx in range(0, len(cuadros), 2):
             par = cuadros[idx:idx+2]
             ws.row_dimensions[fila_actual].height = 24
@@ -269,13 +247,9 @@ if "resultado" in st.session_state:
 
                 imgs_pil = []
                 for arch in cuadro["archivos"]:
-                    raw_bytes = buscar_imagen_bytes(
-                        arch,
-                        st.session_state["imagenes_full"],
-                        st.session_state["imagenes_base"]
-                    )
-                    if raw_bytes:
-                        im = ImageOps.exif_transpose(Image.open(io.BytesIO(raw_bytes))).convert("RGB")
+                    clave = os.path.basename(str(arch)).strip().lower()
+                    if clave in imagenes_lookup:
+                        im = ImageOps.exif_transpose(Image.open(io.BytesIO(imagenes_lookup[clave]))).convert("RGB")
                         imgs_pil.append(im)
 
                 if imgs_pil:
@@ -283,18 +257,17 @@ if "resultado" in st.session_state:
                         h_target = 600
                         r1 = imgs_pil[0].resize((int(imgs_pil[0].width * h_target / imgs_pil[0].height), h_target))
                         r2 = imgs_pil[1].resize((int(imgs_pil[1].width * h_target / imgs_pil[1].height), h_target))
-                        final_im = Image.new("RGB", (r1.width + r2.width + 12, h_target), (255, 255, 255))
+                        final_im = Image.new("RGB", (r1.width + r2.width + 10, h_target), (255, 255, 255))
                         final_im.paste(r1, (0, 0))
-                        final_im.paste(r2, (r1.width + 12, 0))
+                        final_im.paste(r2, (r1.width + 10, 0))
                     else:
                         final_im = imgs_pil[0]
 
-                    final_im.thumbnail((410, 285))
+                    final_im.thumbnail((420, 290))
                     img_buf = io.BytesIO()
                     final_im.save(img_buf, format="JPEG", quality=85)
                     xl_img = XLImage(img_buf)
                     ws.add_image(xl_img, f"{col_item}{fila_actual+1}")
-                    fotos_insertadas += len(imgs_pil)
 
             for r in range(fila_actual, fila_actual + 3):
                 for c in range(1, 13):
@@ -328,7 +301,6 @@ if "resultado" in st.session_state:
         wb.save(excel_out)
         nombre_salida = f"F20_{siterra}_{sitio.replace(' ', '_')}.xlsx"
         
-        st.success(f"✅ Excel generado con {len(cuadros)} cuadros y {fotos_insertadas} fotografías insertadas.")
         st.download_button(
             label=f"⬇️ Descargar {nombre_salida}",
             data=excel_out.getvalue(),
