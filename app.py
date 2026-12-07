@@ -77,9 +77,9 @@ def buscar_imagen_en_dict(nombre_buscado: str, imagenes_dict: dict) -> bytes | N
 def obtener_ancho_columna_px(ws, col_letter: str) -> float:
     dim = ws.column_dimensions.get(col_letter)
     ancho_chars = dim.width if (dim and dim.width is not None) else 8.43
-    return ancho_chars * 7.0 + 5.0
+    return ancho_chars * 6.35
 
-def insertar_imagen_centrada(ws, img_bytes: bytes, col_letras: list[str], fila_inicio: int, alto_filas_pts: float, margen_px: int = 28):
+def insertar_imagen_centrada(ws, img_bytes: bytes, col_letras: list[str], fila_inicio: int, alto_filas_pts: float, margen_px: int = 20):
     anchos_cols = [obtener_ancho_columna_px(ws, c) for c in col_letras]
     box_w_px = sum(anchos_cols)
     box_h_px = alto_filas_pts * (96.0 / 72.0)
@@ -87,7 +87,7 @@ def insertar_imagen_centrada(ws, img_bytes: bytes, col_letras: list[str], fila_i
     max_w = max(40, int(box_w_px - (margen_px * 2)))
     max_h = max(40, int(box_h_px - (margen_px * 2)))
 
-    pil_im = Image.open(io.BytesIO(img_bytes))
+    pil_im = ImageOps.exif_transpose(Image.open(io.BytesIO(img_bytes))).convert("RGB")
     orig_w, orig_h = pil_im.size
     ratio = min(max_w / orig_w, max_h / orig_h)
     new_w = max(1, int(orig_w * ratio))
@@ -145,11 +145,12 @@ def conservar_solo_logos_superiores(ws, fila_limite: int = 4):
             pass
     ws._images = logos
 
-def calcular_alto_fila_texto(texto: str, ancho_caracteres: int = 105, alto_linea: float = 15.5, minimo: float = 28.0) -> float:
+def calcular_alto_fila_texto(texto: str, ancho_caracteres: int = 175, alto_linea: float = 11.5, minimo: float = 18.0) -> float:
     if not texto:
         return minimo
-    lineas = max(1, math.ceil(len(texto) / ancho_caracteres))
-    return max(minimo, lineas * alto_linea + 6.0)
+    parrafos = texto.split("\n")
+    total_lineas = sum(max(1, math.ceil(len(p) / ancho_caracteres)) for p in parrafos)
+    return max(minimo, total_lineas * alto_linea + 4.0)
 
 def ajustar_cantidad_fotos(fotos_lista: list[dict], objetivo_str: str, imagenes_dict: dict) -> list[dict]:
     if not fotos_lista:
@@ -316,41 +317,78 @@ def construir_excel_bytes(
 
     lineas_v1 = [l.strip().upper() for l in v1_edit.split("\n") if l.strip()]
     for idx in range(3):
+        fila = 17 + idx
         txt = lineas_v1[idx] if idx < len(lineas_v1) else ""
-        ws[f"A{17+idx}"] = txt
-        ws[f"A{17+idx}"].alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
-        ws.row_dimensions[17+idx].height = calcular_alto_fila_texto(txt, ancho_caracteres=105, alto_linea=15.0, minimo=32.0)
+        if f"A{fila}:L{fila}" not in [str(r) for r in ws.merged_cells.ranges]:
+            ws.merge_cells(f"A{fila}:L{fila}")
+        ws[f"A{fila}"] = txt
+        ws[f"A{fila}"].alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+        ws.row_dimensions[fila].height = calcular_alto_fila_texto(txt, ancho_caracteres=175, alto_linea=11.5, minimo=20.0)
 
     lineas_v2 = [l.strip().upper() for l in v2_edit.split("\n") if l.strip()]
     for idx in range(3):
+        fila = 21 + idx
         txt = lineas_v2[idx] if idx < len(lineas_v2) else ""
-        ws[f"A{21+idx}"] = txt
-        ws[f"A{21+idx}"].alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
-        ws.row_dimensions[21+idx].height = calcular_alto_fila_texto(txt, ancho_caracteres=105, alto_linea=15.0, minimo=28.0)
+        if f"A{fila}:L{fila}" not in [str(r) for r in ws.merged_cells.ranges]:
+            ws.merge_cells(f"A{fila}:L{fila}")
+        ws[f"A{fila}"] = txt
+        ws[f"A{fila}"].alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+        ws.row_dimensions[fila].height = calcular_alto_fila_texto(txt, ancho_caracteres=175, alto_linea=11.5, minimo=18.0)
 
-    fotos_filtradas = [f for f in fotos_editadas if f.get("incluir", True)]
+    fotos_filtradas = sorted(
+        [dict(f) for f in fotos_editadas if f.get("incluir", True)],
+        key=lambda x: int(x.get("bloque", 5))
+    )
+    fotos_reserva = sorted(
+        [dict(f) for f in fotos_editadas if not f.get("incluir", True)],
+        key=lambda x: int(x.get("bloque", 5))
+    )
 
     cuadros = []
     i = 0
     while i < len(fotos_filtradas):
         actual = fotos_filtradas[i]
         desc_actual = str(actual.get("descripcion", "")).strip().upper()
-        cod_actual = str(actual.get("codigo", "")).strip().upper()
+        bloque_actual = int(actual.get("bloque", 5))
         if actual.get("combinar_con_siguiente") and i + 1 < len(fotos_filtradas):
             siguiente = fotos_filtradas[i + 1]
             cuadros.append({
-                "codigo": cod_actual,
+                "bloque": bloque_actual,
                 "descripcion": desc_actual,
                 "archivos": [actual["archivo"], siguiente["archivo"]]
             })
             i += 2
         else:
             cuadros.append({
-                "codigo": cod_actual,
+                "bloque": bloque_actual,
                 "descripcion": desc_actual,
                 "archivos": [actual["archivo"]]
             })
             i += 1
+
+    if len(cuadros) % 2 != 0:
+        if fotos_reserva:
+            extra = fotos_reserva[0]
+            cuadros.append({
+                "bloque": int(extra.get("bloque", 7)),
+                "descripcion": str(extra.get("descripcion", "VISTA PANORÁMICA ADICIONAL DEL SITIO")).strip().upper(),
+                "archivos": [extra["archivo"]]
+            })
+        elif len(cuadros) >= 2 and len(cuadros[-1]["archivos"]) == 1 and len(cuadros[-2]["archivos"]) == 1:
+            penultimo = cuadros.pop(-2)
+            ultimo = cuadros.pop(-1)
+            cuadros.append({
+                "bloque": penultimo["bloque"],
+                "descripcion": f"{penultimo['descripcion']} / {ultimo['descripcion']}",
+                "archivos": [penultimo["archivos"][0], ultimo["archivos"][0]]
+            })
+
+    cuadros.sort(key=lambda x: x["bloque"])
+    contadores_bloque = {}
+    for c in cuadros:
+        b = c["bloque"]
+        contadores_bloque[b] = contadores_bloque.get(b, 0) + 1
+        c["codigo"] = f"{b}.{contadores_bloque[b]:02d}"
 
     for merge in list(ws.merged_cells.ranges):
         if merge.min_row >= 27:
@@ -365,22 +403,18 @@ def construir_excel_bytes(
     font_desc = Font(name="Calibri", size=8, bold=True)
 
     ws.row_breaks = RowBreak()
-    altura_superior_pts = sum(
-        (ws.row_dimensions[r].height or 18.0) for r in range(1, 27)
-    )
-    CAPACIDAD_PAGINA_PTS = 760.0
-    alto_acumulado_pagina = altura_superior_pts
 
-    ALTO_FILA_IMG = 122.0
+    ALTO_FILA_IMG = 104.0
     ALTO_BLOQUE_IMG = ALTO_FILA_IMG * 2.0
-    ALTO_FILA_DESC = 28.0
-    ALTO_BLOQUE_COMPLETO = ALTO_BLOQUE_IMG + ALTO_FILA_DESC
+    ALTO_FILA_DESC = 26.0
+    ALTO_SEPARADOR = 6.0
 
     fila_actual = 27
-    for idx in range(0, len(cuadros), 2):
-        if alto_acumulado_pagina + ALTO_BLOQUE_COMPLETO > CAPACIDAD_PAGINA_PTS and fila_actual > 27:
+    total_filas_fotos = math.ceil(len(cuadros) / 2)
+
+    for num_fila_foto, idx in enumerate(range(0, len(cuadros), 2)):
+        if num_fila_foto == 2 or (num_fila_foto > 2 and (num_fila_foto - 2) % 3 == 0):
             ws.row_breaks.append(Break(id=fila_actual - 1))
-            alto_acumulado_pagina = 0.0
 
         par = cuadros[idx:idx+2]
         ws.row_dimensions[fila_actual].height = ALTO_FILA_IMG
@@ -435,7 +469,7 @@ def construir_excel_bytes(
                         cols_bloque,
                         fila_actual,
                         ALTO_BLOQUE_IMG,
-                        margen_px=28
+                        margen_px=20
                     )
             else:
                 fila_desc = fila_actual + 2
@@ -445,14 +479,16 @@ def construir_excel_bytes(
             for c in range(1, 13):
                 ws.cell(row=r, column=c).border = border_all
 
-        alto_acumulado_pagina += ALTO_BLOQUE_COMPLETO
-        fila_actual += 3
+        fila_sep = fila_actual + 3
+        ws.row_dimensions[fila_sep].height = ALTO_SEPARADOR
+        fila_actual += 4
 
-    ALTO_FIRMAS = 78.0
-    if alto_acumulado_pagina + ALTO_FIRMAS > CAPACIDAD_PAGINA_PTS:
+    filas_en_ultima_pag = total_filas_fotos if total_filas_fotos <= 2 else ((total_filas_fotos - 2) % 3 or 3)
+    limite_filas_con_firma = 1 if total_filas_fotos <= 2 else 2
+
+    if filas_en_ultima_pag > limite_filas_con_firma:
         ws.row_breaks.append(Break(id=fila_actual - 1))
 
-    fila_actual += 1
     ws.row_dimensions[fila_actual].height = 22
     ws[f"A{fila_actual}"] = f"ELABORADO POR (CONTRATISTA - {ws['C9'].value})"
     ws[f"G{fila_actual}"] = "CONFORMIDAD / SUPERVISIÓN"
@@ -482,12 +518,12 @@ def construir_excel_bytes(
     ws.page_setup.fitToHeight = 0
     ws.page_setup.orientation = ws.ORIENTATION_PORTRAIT
     ws.page_setup.paperSize = ws.PAPERSIZE_A4
-    ws.page_margins.left = 0.25
-    ws.page_margins.right = 0.25
-    ws.page_margins.top = 0.30
-    ws.page_margins.bottom = 0.30
-    ws.page_margins.header = 0.10
-    ws.page_margins.footer = 0.10
+    ws.page_margins.left = 0.20
+    ws.page_margins.right = 0.20
+    ws.page_margins.top = 0.25
+    ws.page_margins.bottom = 0.25
+    ws.page_margins.header = 0.08
+    ws.page_margins.footer = 0.08
     ws.print_options.horizontalCentered = True
     ws.print_area = f"A1:L{fila_actual+1}"
 
@@ -568,7 +604,7 @@ if "resultado" in st.session_state:
     )
 
     seleccionadas_final = sum(1 for f in fotos_editadas if f.get("incluir", True))
-    st.info(f"📸 Se incluirán **{seleccionadas_final} fotografías** centradas con margen interno de 28 px.")
+    st.info(f"📸 Se incluirán **{seleccionadas_final} fotografías** centradas con margen interno de 20 px.")
 
     col_btn1, col_btn2 = st.columns(2)
     with col_btn1:
