@@ -79,7 +79,7 @@ def obtener_ancho_columna_px(ws, col_letter: str) -> float:
     ancho_chars = dim.width if (dim and dim.width is not None) else 8.43
     return ancho_chars * 6.35
 
-def insertar_imagen_centrada(ws, img_bytes: bytes, col_letras: list[str], fila_inicio: int, alto_filas_pts: float, margen_px: int = 18):
+def insertar_imagen_centrada(ws, img_bytes: bytes, col_letras: list[str], fila_inicio: int, alto_filas_pts: float, margen_px: int = 16):
     anchos_cols = [obtener_ancho_columna_px(ws, c) for c in col_letras]
     box_w_px = sum(anchos_cols)
     box_h_px = alto_filas_pts * (96.0 / 72.0)
@@ -145,7 +145,33 @@ def conservar_solo_logos_superiores(ws, fila_limite: int = 4):
             pass
     ws._images = logos
 
-def calcular_alto_fila_texto(texto: str, ancho_caracteres: int = 185, alto_linea: float = 9.5, minimo: float = 15.0) -> float:
+def descombinar_seguro(ws, rango_str: str):
+    try:
+        ws.unmerge_cells(rango_str)
+    except KeyError:
+        for r in list(ws.merged_cells.ranges):
+            if str(r) == rango_str:
+                ws.merged_cells.ranges.remove(r)
+                break
+    except Exception:
+        pass
+
+def escribir_celda_segura(ws, coord: str, valor):
+    cell = ws[coord]
+    for rng in ws.merged_cells.ranges:
+        if cell.coordinate in rng:
+            ws.cell(row=rng.min_row, column=rng.min_col, value=valor)
+            return
+    cell.value = valor
+
+def leer_celda_segura(ws, coord: str):
+    cell = ws[coord]
+    for rng in ws.merged_cells.ranges:
+        if cell.coordinate in rng:
+            return ws.cell(row=rng.min_row, column=rng.min_col).value
+    return cell.value
+
+def calcular_alto_fila_texto(texto: str, ancho_caracteres: int = 200, alto_linea: float = 8.6, minimo: float = 13.5) -> float:
     if not texto:
         return minimo
     parrafos = texto.split("\n")
@@ -179,22 +205,6 @@ def ajustar_cantidad_fotos(fotos_lista: list[dict], objetivo_str: str, imagenes_
     for idx, f in enumerate(fotos_lista):
         f["incluir"] = idx < meta_real
     return fotos_lista
-
-def descombinar_seguro(ws, rango_str: str):
-    try:
-        ws.unmerge_cells(rango_str)
-    except Exception:
-        ws.merged_cells.ranges = [r for r in ws.merged_cells.ranges if str(r) != rango_str]
-
-def escribir_celda_segura(ws, coord: str, valor):
-    """Escribe en una celda aunque pertenezca a un rango combinado."""
-    col_idx = openpyxl.utils.column_index_from_string("".join(ch for ch in coord if ch.isalpha()))
-    row_idx = int("".join(ch for ch in coord if ch.isdigit()))
-    for r in list(ws.merged_cells.ranges):
-        if r.min_row <= row_idx <= r.max_row and r.min_col <= col_idx <= r.max_col:
-            ws.cell(row=r.min_row, column=r.min_col).value = valor
-            return
-    ws[coord].value = valor
 
 col_up, col_opt = st.columns([2, 1])
 with col_up:
@@ -323,60 +333,112 @@ def construir_excel_bytes(
     conservar_solo_logos_superiores(ws, fila_limite=4)
     ws.title = f"F20 - {sitio}"[:31]
 
-    # Insertar columna G delgada (separador entre tarjeta izquierda A:F y tarjeta derecha H:M)
-    ws.insert_cols(7)
-    ws.column_dimensions["G"].width = 1.6
-
-    # Re-combinar filas superiores hasta M para mantener el cuadro intacto sin afectar celdas existentes
+    # Descombinar todas las celdas actuales para reconstruir estructura limpia de 13 columnas (A..M) con columna G separadora
     for r in list(ws.merged_cells.ranges):
-        if r.max_col == 13 and r.min_col <= 6 and r.max_row <= 26:
-            fila_r = r.min_row
-            descombinar_seguro(ws, str(r))
-            ws.merge_cells(f"A{fila_r}:M{fila_r}")
+        descombinar_seguro(ws, str(r))
 
-    # Escribir datos de cabecera usando escritura segura (evita AttributeError en celdas combinadas)
+    # Insertar columna G como separador delgado entre cuadro izquierdo (A:F) y cuadro derecho (H:M)
+    ws.insert_cols(7)
+
+    # Ajustar ancho de columnas
+    ws.column_dimensions["G"].width = 1.6
+    for col_l in ["H", "I", "J", "K", "L", "M"]:
+        if not ws.column_dimensions[col_l].width or ws.column_dimensions[col_l].width < 8.0:
+            ws.column_dimensions[col_l].width = 10.5
+
+    thin = Side(border_style="thin", color="000000")
+    border_all = Border(left=thin, right=thin, top=thin, bottom=thin)
+    fill_rojo = PatternFill(start_color="C00000", end_color="C00000", fill_type="solid")
+    fill_item = PatternFill(start_color="D9E1F2", end_color="D9E1F2", fill_type="solid")
+    font_rojo = Font(name="Calibri", size=8, bold=True, color="FFFFFF")
+    font_item = Font(name="Calibri", size=8, bold=True, color="000000")
+    font_desc = Font(name="Calibri", size=8, bold=True, color="000000")
+    font_dato = Font(name="Calibri", size=8, bold=False, color="000000")
+
+    # Recombinar exactamente las celdas de cabecera (Secciones I a V) hasta la columna M
+    combinaciones_cabecera = [
+        "C1:M2",
+        "A3:M3",
+        "A4:B4", "C4:H4", "I4:J4", "K4:M4",
+        "A5:B5", "C5:M5",
+        "A6:B6", "C6:E6", "F6:G6", "H6:I6", "J6:K6", "L6:M6",
+        "A7:B7", "C7:E7", "F7:G7", "H7:I7", "J7:K7", "L7:M7",
+        "A8:M8",
+        "A9:B9", "C9:E9", "F9:G9", "H9:M9",
+        "A10:B10", "C10:E10", "F10:G10", "H10:I10", "J10:K10", "L10:M10",
+        "A11:M11",
+        "A12:B12", "C12:E12", "F12:G12", "H12:I12", "J12:K12", "L12:M12",
+        "A13:M13",
+        "A14:B14", "C14:E14", "F14:G14", "H14:I14", "J14:K14", "L14:M14",
+        "A15:M15",
+        "A16:M16",
+        "A17:M17", "A18:M18", "A19:M19",
+        "A20:M20",
+        "A21:M21", "A22:M22", "A23:M23",
+        "A24:M24", "A25:M25", "A26:M26"
+    ]
+    for rng_str in combinaciones_cabecera:
+        ws.merge_cells(rng_str)
+
+    # Restaurar etiquetas desplazadas por la inserción de la columna G en la plantilla
+    ws["I4"] = ws["I4"].value or "CÓDIGO SITERRA:"
+    ws["F6"] = ws["F6"].value or "PROVINCIA:"
+    ws["J6"] = ws["J6"].value or "DEPARTAMENTO:"
+    ws["F7"] = ws["F7"].value or "ALTURA TORRE:"
+    ws["J7"] = ws["J7"].value or "TIPO DE SITIO:"
+    ws["F9"] = ws["F9"].value or "CONTACTO PROVEEDOR:"
+    ws["F10"] = ws["F10"].value or "TÉCNICO REALIZADO POR:"
+    ws["J10"] = ws["J10"].value or "CELULAR / RPM:"
+    ws["F12"] = ws["F12"].value or "N° TICKET ATENCIÓN:"
+    ws["J12"] = ws["J12"].value or "HORA APERTURA / CIERRE:"
+    ws["F14"] = ws["F14"].value or "FECHA TÉRMINO:"
+    ws["J14"] = ws["J14"].value or "DÍAS DE EJECUCIÓN:"
+
+    # Aplicar bordes y alineación limpia a todo el bloque superior (filas 3 a 26, columnas A..M)
+    for r in range(3, 27):
+        for c in range(1, 14):
+            cell = ws.cell(row=r, column=c)
+            cell.border = border_all
+            if cell.value is not None and r not in (17, 18, 19, 21, 22, 23):
+                cell.alignment = Alignment(horizontal="center" if c >= 3 else "left", vertical="center", wrap_text=True)
+
+    # Escribir datos detectados del sitio en las celdas combinadas exactas
     escribir_celda_segura(ws, "C4", sitio)
     escribir_celda_segura(ws, "K4", siterra)
     escribir_celda_segura(ws, "C5", direccion)
     escribir_celda_segura(ws, "C6", distrito)
     escribir_celda_segura(ws, "H6", provincia)
-    escribir_celda_segura(ws, "K6", departamento)
+    escribir_celda_segura(ws, "L6", departamento)
     escribir_celda_segura(ws, "C7", t_torre)
     escribir_celda_segura(ws, "H7", altura)
-    escribir_celda_segura(ws, "K7", t_sitio)
+    escribir_celda_segura(ws, "L7", t_sitio)
 
-    escribir_celda_segura(ws, "D12", f_inicio)
-    escribir_celda_segura(ws, "I12", ticket)
-    escribir_celda_segura(ws, "K12", h_apertura)
-    escribir_celda_segura(ws, "M12", h_cierre)
-    escribir_celda_segura(ws, "D14", f_inicio)
-    escribir_celda_segura(ws, "I14", f_termino)
-    escribir_celda_segura(ws, "K14", dias)
+    escribir_celda_segura(ws, "C12", f_inicio)
+    escribir_celda_segura(ws, "H12", ticket)
+    escribir_celda_segura(ws, "L12", f"{h_apertura} - {h_cierre}")
 
-    # Sección V: Párrafos compactos sin exceso de espacio blanco
+    escribir_celda_segura(ws, "C14", f_inicio)
+    escribir_celda_segura(ws, "H14", f_termino)
+    escribir_celda_segura(ws, "L14", dias)
+
+    # Ajustar altura compacta de las filas 17-19 y 21-23 sin espacio sobrante abajo
     lineas_v1 = [l.strip().upper() for l in v1_edit.split("\n") if l.strip()]
     for idx in range(3):
         fila = 17 + idx
         txt = lineas_v1[idx] if idx < len(lineas_v1) else ""
-        for r in list(ws.merged_cells.ranges):
-            if r.min_row == fila and r.max_row == fila:
-                descombinar_seguro(ws, str(r))
-        ws.merge_cells(f"A{fila}:M{fila}")
-        ws[f"A{fila}"] = txt
+        escribir_celda_segura(ws, f"A{fila}", txt)
+        ws[f"A{fila}"].font = font_dato
         ws[f"A{fila}"].alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
-        ws.row_dimensions[fila].height = calcular_alto_fila_texto(txt, ancho_caracteres=185, alto_linea=9.5, minimo=15.0)
+        ws.row_dimensions[fila].height = calcular_alto_fila_texto(txt, ancho_caracteres=200, alto_linea=8.6, minimo=13.5)
 
     lineas_v2 = [l.strip().upper() for l in v2_edit.split("\n") if l.strip()]
     for idx in range(3):
         fila = 21 + idx
         txt = lineas_v2[idx] if idx < len(lineas_v2) else ""
-        for r in list(ws.merged_cells.ranges):
-            if r.min_row == fila and r.max_row == fila:
-                descombinar_seguro(ws, str(r))
-        ws.merge_cells(f"A{fila}:M{fila}")
-        ws[f"A{fila}"] = txt
+        escribir_celda_segura(ws, f"A{fila}", txt)
+        ws[f"A{fila}"].font = font_dato
         ws[f"A{fila}"].alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
-        ws.row_dimensions[fila].height = calcular_alto_fila_texto(txt, ancho_caracteres=185, alto_linea=9.5, minimo=15.0)
+        ws.row_dimensions[fila].height = calcular_alto_fila_texto(txt, ancho_caracteres=200, alto_linea=8.6, minimo=13.5)
 
     # 1. Filtrar fotos activas y ordenarlas estrictamente por bloque (1 al 7)
     fotos_filtradas = sorted(
@@ -438,48 +500,48 @@ def construir_excel_bytes(
         c["codigo"] = f"{b}.{contadores_bloque[b]:02d}"
 
     # Limpiar filas antiguas desde la fila 27
-    for merge in list(ws.merged_cells.ranges):
-        if merge.min_row >= 27:
-            descombinar_seguro(ws, str(merge))
     if ws.max_row >= 27:
         ws.delete_rows(27, ws.max_row - 26)
 
-    thin = Side(border_style="thin", color="000000")
-    border_all = Border(left=thin, right=thin, top=thin, bottom=thin)
-    fill_header = PatternFill(start_color="D9E1F2", end_color="D9E1F2", fill_type="solid")
-    fill_desc = PatternFill(start_color="F2F4F8", end_color="F2F4F8", fill_type="solid")
-    font_item = Font(name="Calibri", size=8, bold=True)
-    font_desc = Font(name="Calibri", size=8, bold=True)
-
     ws.row_breaks = RowBreak()
 
-    ALTO_FILA_IMG = 98.0
+    # Calcular alto real usado por la cabecera (filas 1 a 26) para decidir si entran 1 o 2 filas de fotos en Página 1
+    alto_cabecera_pts = sum((ws.row_dimensions[r].height or 16.0) for r in range(1, 27))
+
+    ALTO_FILA_IMG = 96.0
     ALTO_BLOQUE_IMG = ALTO_FILA_IMG * 2.0
-    ALTO_FILA_HEADER = 14.0
+    ALTO_FILA_HDR_ITEM = 15.0
     ALTO_FILA_DESC = 24.0
     ALTO_SEPARADOR = 6.0
+    ALTO_BLOQUE_FOTO_COMPLETO = ALTO_BLOQUE_IMG + ALTO_FILA_HDR_ITEM + ALTO_FILA_DESC + ALTO_SEPARADOR
+
+    # Si cabecera + 2 bloques de foto superan la altura útil de A4 (~745 pts), Página 1 lleva solo 1 fila de fotos
+    filas_fotos_pag1 = 2 if (alto_cabecera_pts + 2 * ALTO_BLOQUE_FOTO_COMPLETO) <= 745.0 else 1
 
     fila_actual = 27
     total_filas_fotos = math.ceil(len(cuadros) / 2)
 
     for num_fila_foto, idx in enumerate(range(0, len(cuadros), 2)):
-        # Salto de página exacto: Pág 1 lleva 2 filas; Pág 2 en adelante llevan 3 filas cada una
-        if num_fila_foto == 2 or (num_fila_foto > 2 and (num_fila_foto - 2) % 3 == 0):
+        # Salto de página exacto:
+        # - Después de filas_fotos_pag1 (1 o 2 filas en Página 1)
+        # - Después de cada 3 filas de fotos en las páginas siguientes
+        if num_fila_foto == filas_fotos_pag1 or (num_fila_foto > filas_fotos_pag1 and (num_fila_foto - filas_fotos_pag1) % 3 == 0):
             ws.row_breaks.append(Break(id=fila_actual - 1))
 
         par = cuadros[idx:idx+2]
         ws.row_dimensions[fila_actual].height = ALTO_FILA_IMG
         ws.row_dimensions[fila_actual + 1].height = ALTO_FILA_IMG
-        ws.row_dimensions[fila_actual + 2].height = ALTO_FILA_HEADER
+        ws.row_dimensions[fila_actual + 2].height = ALTO_FILA_HDR_ITEM
         ws.row_dimensions[fila_actual + 3].height = ALTO_FILA_DESC
 
+        # Columna G es el separador delgado (índice 7)
+        # Cuadro izquierdo: A..F (cols 1..6) | Cuadro derecho: H..M (cols 8..13)
         for lado in range(2):
-            # Izquierda: A..F | Separador: G | Derecha: H..M
             col_item = "A" if lado == 0 else "H"
             col_desc_ini = "B" if lado == 0 else "I"
             col_desc_fin = "F" if lado == 0 else "M"
             cols_bloque = ["A", "B", "C", "D", "E", "F"] if lado == 0 else ["H", "I", "J", "K", "L", "M"]
-            cols_indices = range(1, 7) if lado == 0 else range(8, 14)
+            rango_cols_idx = range(1, 7) if lado == 0 else range(8, 14)
 
             ws.merge_cells(f"{col_item}{fila_actual}:{col_desc_fin}{fila_actual+1}")
 
@@ -488,33 +550,27 @@ def construir_excel_bytes(
                 fila_hdr = fila_actual + 2
                 fila_desc = fila_actual + 3
 
-                # Fila encabezado ÍTEM | PARTIDA
+                # Encabezado ÍTEM / PARTIDA
                 ws[f"{col_item}{fila_hdr}"] = "ÍTEM"
-                ws[f"{col_item}{fila_hdr}"].fill = fill_header
+                ws[f"{col_item}{fila_hdr}"].fill = fill_item
                 ws[f"{col_item}{fila_hdr}"].font = font_item
                 ws[f"{col_item}{fila_hdr}"].alignment = Alignment(horizontal="center", vertical="center")
 
                 ws[f"{col_desc_ini}{fila_hdr}"] = "PARTIDA"
-                ws[f"{col_desc_ini}{fila_hdr}"].fill = fill_header
+                ws[f"{col_desc_ini}{fila_hdr}"].fill = fill_item
                 ws[f"{col_desc_ini}{fila_hdr}"].font = font_item
                 ws[f"{col_desc_ini}{fila_hdr}"].alignment = Alignment(horizontal="center", vertical="center")
                 ws.merge_cells(f"{col_desc_ini}{fila_hdr}:{col_desc_fin}{fila_hdr}")
 
-                # Fila código y descripción
+                # Valores de Código y Descripción
                 ws[f"{col_item}{fila_desc}"] = cuadro["codigo"]
-                ws[f"{col_item}{fila_desc}"].fill = fill_desc
                 ws[f"{col_item}{fila_desc}"].font = font_item
                 ws[f"{col_item}{fila_desc}"].alignment = Alignment(horizontal="center", vertical="center")
 
                 ws[f"{col_desc_ini}{fila_desc}"] = cuadro["descripcion"]
-                ws[f"{col_desc_ini}{fila_desc}"].fill = fill_desc
                 ws[f"{col_desc_ini}{fila_desc}"].font = font_desc
                 ws[f"{col_desc_ini}{fila_desc}"].alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
                 ws.merge_cells(f"{col_desc_ini}{fila_desc}:{col_desc_fin}{fila_desc}")
-
-                for r_b in range(fila_actual, fila_actual + 4):
-                    for c_b in cols_indices:
-                        ws.cell(row=r_b, column=c_b).border = border_all
 
                 imgs_pil = []
                 for arch in cuadro["archivos"]:
@@ -542,39 +598,47 @@ def construir_excel_bytes(
                         cols_bloque,
                         fila_actual,
                         ALTO_BLOQUE_IMG,
-                        margen_px=18
+                        margen_px=16
                     )
-            else:
-                ws.merge_cells(f"{col_item}{fila_actual+2}:{col_desc_fin}{fila_actual+2}")
-                ws.merge_cells(f"{col_item}{fila_actual+3}:{col_desc_fin}{fila_actual+3}")
 
-        # Fila pequeña de separación entre cuadros
+                for r in range(fila_actual, fila_actual + 4):
+                    for c in rango_cols_idx:
+                        ws.cell(row=r, column=c).border = border_all
+
+        # Fila pequeña de separación horizontal debajo de los cuadros
         fila_sep = fila_actual + 4
         ws.row_dimensions[fila_sep].height = ALTO_SEPARADOR
         fila_actual += 5
 
     # Evitar que el bloque de firmas quede partido en la última página
-    filas_en_ultima_pag = total_filas_fotos if total_filas_fotos <= 2 else ((total_filas_fotos - 2) % 3 or 3)
-    limite_filas_con_firma = 1 if total_filas_fotos <= 2 else 2
+    if total_filas_fotos <= filas_fotos_pag1:
+        filas_en_ultima_pag = total_filas_fotos
+        limite_filas_con_firma = filas_fotos_pag1 - 1
+    else:
+        filas_en_ultima_pag = ((total_filas_fotos - filas_fotos_pag1) % 3) or 3
+        limite_filas_con_firma = 2
 
     if filas_en_ultima_pag > limite_filas_con_firma:
         ws.row_breaks.append(Break(id=fila_actual - 1))
 
-    contratista_val = ws["C9"].value or ""
-    tecnico_val = ws["I10"].value or ws["H10"].value or ""
+    # Bloque de firmas con encabezado en color rojo institucional (#C00000)
+    contratista_nombre = leer_celda_segura(ws, "C9") or "CONTRATISTA"
+    tecnico_nombre = leer_celda_segura(ws, "H10") or "TÉCNICO RESPONSABLE"
 
-    ws.row_dimensions[fila_actual].height = 22
-    ws[f"A{fila_actual}"] = f"ELABORADO POR (CONTRATISTA - {contratista_val})"
+    ws.row_dimensions[fila_actual].height = 20
+    ws[f"A{fila_actual}"] = f"ELABORADO POR (CONTRATISTA - {contratista_nombre})"
     ws[f"H{fila_actual}"] = "CONFORMIDAD / SUPERVISIÓN"
-    ws[f"A{fila_actual}"].font = font_item
-    ws[f"H{fila_actual}"].font = font_item
+    ws[f"A{fila_actual}"].fill = fill_rojo
+    ws[f"H{fila_actual}"].fill = fill_rojo
+    ws[f"A{fila_actual}"].font = font_rojo
+    ws[f"H{fila_actual}"].font = font_rojo
     ws[f"A{fila_actual}"].alignment = Alignment(horizontal="center", vertical="center")
     ws[f"H{fila_actual}"].alignment = Alignment(horizontal="center", vertical="center")
     ws.merge_cells(f"A{fila_actual}:F{fila_actual}")
     ws.merge_cells(f"H{fila_actual}:M{fila_actual}")
 
-    ws.row_dimensions[fila_actual + 1].height = 50
-    ws[f"A{fila_actual+1}"] = f"_________________________________________\n{tecnico_val}\n{contratista_val}"
+    ws.row_dimensions[fila_actual + 1].height = 48
+    ws[f"A{fila_actual+1}"] = f"_________________________________________\n{tecnico_nombre}\n{contratista_nombre}"
     ws[f"H{fila_actual+1}"] = "_________________________________________\nSUPERVISOR / CLIENTE\nFIRMA Y SELLO"
     ws[f"A{fila_actual+1}"].font = Font(name="Calibri", size=8, bold=False)
     ws[f"H{fila_actual+1}"].font = Font(name="Calibri", size=8, bold=False)
@@ -594,8 +658,8 @@ def construir_excel_bytes(
     ws.page_setup.paperSize = ws.PAPERSIZE_A4
     ws.page_margins.left = 0.20
     ws.page_margins.right = 0.20
-    ws.page_margins.top = 0.25
-    ws.page_margins.bottom = 0.25
+    ws.page_margins.top = 0.22
+    ws.page_margins.bottom = 0.22
     ws.page_margins.header = 0.08
     ws.page_margins.footer = 0.08
     ws.print_options.horizontalCentered = True
@@ -678,7 +742,7 @@ if "resultado" in st.session_state:
     )
 
     seleccionadas_final = sum(1 for f in fotos_editadas if f.get("incluir", True))
-    st.info(f"📸 Se incluirán **{seleccionadas_final} fotografías** centradas con margen interno de 18 px.")
+    st.info(f"📸 Se incluirán **{seleccionadas_final} fotografías** centradas con margen interno de 16 px.")
 
     col_btn1, col_btn2 = st.columns(2)
     with col_btn1:
