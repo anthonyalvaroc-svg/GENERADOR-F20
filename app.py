@@ -1,4 +1,4 @@
-import streamlit as st
+﻿import streamlit as st
 import zipfile, io, json
 import openpyxl
 from openpyxl.drawing.image import Image as XLImage
@@ -101,7 +101,7 @@ if zip_file and st.button("🚀 Analizar .ZIP y Autocompletar Todo"):
         st.session_state["imagenes_dict"] = imagenes_dict
 
         resp = client.models.generate_content(
-            model="gemini-2.5-flash",
+            model="gemini-3.5-flash-lite",
             contents=prompt_parts,
             config=types.GenerateContentConfig(
                 response_mime_type="application/json",
