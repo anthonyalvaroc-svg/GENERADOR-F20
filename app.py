@@ -79,14 +79,6 @@ def obtener_ancho_columna_px(ws, col_letter: str) -> float:
     ancho_chars = dim.width if (dim and dim.width is not None) else 8.43
     return ancho_chars * 6.35
 
-def escribir_celda_segura(ws, coord: str, valor):
-    cell = ws[coord]
-    for merge in ws.merged_cells.ranges:
-        if cell.coordinate in merge:
-            ws.cell(row=merge.min_row, column=merge.min_col).value = valor
-            return
-    cell.value = valor
-
 def insertar_imagen_centrada(ws, img_bytes: bytes, col_letras: list[str], fila_inicio: int, alto_filas_pts: float, margen_px: int = 18):
     anchos_cols = [obtener_ancho_columna_px(ws, c) for c in col_letras]
     box_w_px = sum(anchos_cols)
@@ -153,37 +145,58 @@ def conservar_solo_logos_superiores(ws, fila_limite: int = 4):
             pass
     ws._images = logos
 
-def calcular_ancho_caracteres_fila(ws, cols: list[str], factor_fuente: float = 1.28) -> int:
-    suma_chars = 0.0
-    for c in cols:
-        dim = ws.column_dimensions.get(c)
-        w = dim.width if (dim and dim.width is not None) else 8.43
-        suma_chars += w
-    # Conservador para texto en MAYÚSCULAS y negrita (que es más ancho que minúsculas)
-    return max(90, int(suma_chars * factor_fuente))
+def descombinar_rango_seguro(ws, fila_desde: int = 27):
+    a_eliminar = []
+    for merge in list(ws.merged_cells.ranges):
+        if merge.min_row >= fila_desde:
+            a_eliminar.append(merge)
+    for merge in a_eliminar:
+        try:
+            ws.unmerge_cells(str(merge))
+        except KeyError:
+            if merge in ws.merged_cells.ranges:
+                ws.merged_cells.ranges.remove(merge)
 
-def calcular_alto_fila_texto_real(texto: str, ancho_caracteres: int, alto_linea: float = 9.8, minimo: float = 14.0, extra_pts: float = 6.5) -> float:
+def escribir_celda_segura(ws, coord: str, valor):
+    col_str = "".join(c for c in coord if c.isalpha())
+    row_num = int("".join(c for c in coord if c.isdigit()))
+    col_num = openpyxl.utils.column_index_from_string(col_str)
+    for merge in ws.merged_cells.ranges:
+        if merge.min_row <= row_num <= merge.max_row and merge.min_col <= col_num <= merge.max_col:
+            ws.cell(row=merge.min_row, column=merge.min_col).value = valor
+            return
+    ws[coord].value = valor
+
+def calcular_ancho_caracteres_fila(ws, col_inicio: str = "A", col_fin: str = "L", factor_fuente: float = 1.48) -> int:
+    c1 = openpyxl.utils.column_index_from_string(col_inicio)
+    c2 = openpyxl.utils.column_index_from_string(col_fin)
+    total_chars = 0.0
+    for c in range(c1, c2 + 1):
+        letra = openpyxl.utils.get_column_letter(c)
+        dim = ws.column_dimensions.get(letra)
+        w = dim.width if (dim and dim.width is not None) else 8.43
+        total_chars += w
+    return max(80, int(total_chars * factor_fuente))
+
+def calcular_alto_fila_texto_real(texto: str, ancho_caracteres: int, alto_linea: float = 8.4, margen_extra: float = 3.0, minimo: float = 13.0) -> float:
     if not texto:
         return minimo
     total_lineas = 0
     for parrafo in texto.split("\n"):
-        palabras = parrafo.split()
-        if not palabras:
-            total_lineas += 1
-            continue
+        palabras = parrafo.split(" ")
         linea_actual = 0
         lineas_p = 1
         for pal in palabras:
-            largo_pal = len(pal)
+            largo = len(pal)
             if linea_actual == 0:
-                linea_actual = largo_pal
-            elif linea_actual + 1 + largo_pal <= ancho_caracteres:
-                linea_actual += 1 + largo_pal
+                linea_actual = largo
+            elif linea_actual + 1 + largo <= ancho_caracteres:
+                linea_actual += 1 + largo
             else:
                 lineas_p += 1
-                linea_actual = largo_pal
+                linea_actual = largo
         total_lineas += lineas_p
-    return max(minimo, round(total_lineas * alto_linea + extra_pts, 1))
+    return max(minimo, round(total_lineas * alto_linea + margen_extra, 1))
 
 def ajustar_cantidad_fotos(fotos_lista: list[dict], objetivo_str: str, imagenes_dict: dict) -> list[dict]:
     if not fotos_lista:
@@ -354,15 +367,12 @@ def construir_excel_bytes(
     escribir_celda_segura(ws, "H12", ticket)
     escribir_celda_segura(ws, "J12", h_apertura)
     escribir_celda_segura(ws, "L12", h_cierre)
-
     escribir_celda_segura(ws, "D14", f_inicio)
     escribir_celda_segura(ws, "H14", f_termino)
     escribir_celda_segura(ws, "J14", dias)
 
-    # Cálculo real con tolerancia calibrada para que ninguna línea se traslape en Excel
-    cols_texto = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L"]
-    ancho_chars_v = calcular_ancho_caracteres_fila(ws, cols_texto, factor_fuente=1.28)
     font_texto_v = Font(name="Calibri", size=6, bold=True)
+    ancho_chars_v = calcular_ancho_caracteres_fila(ws, "A", "L", factor_fuente=1.48)
 
     lineas_v1 = [l.strip().upper() for l in v1_edit.split("\n") if l.strip()]
     for idx in range(3):
@@ -373,9 +383,7 @@ def construir_excel_bytes(
         ws[f"A{fila}"] = txt
         ws[f"A{fila}"].font = font_texto_v
         ws[f"A{fila}"].alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
-        ws.row_dimensions[fila].height = calcular_alto_fila_texto_real(
-            txt, ancho_caracteres=ancho_chars_v, alto_linea=9.8, minimo=15.0, extra_pts=6.5
-        )
+        ws.row_dimensions[fila].height = calcular_alto_fila_texto_real(txt, ancho_caracteres=ancho_chars_v, alto_linea=8.4, margen_extra=3.0, minimo=13.0)
 
     lineas_v2 = [l.strip().upper() for l in v2_edit.split("\n") if l.strip()]
     for idx in range(3):
@@ -386,9 +394,7 @@ def construir_excel_bytes(
         ws[f"A{fila}"] = txt
         ws[f"A{fila}"].font = font_texto_v
         ws[f"A{fila}"].alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
-        ws.row_dimensions[fila].height = calcular_alto_fila_texto_real(
-            txt, ancho_caracteres=ancho_chars_v, alto_linea=9.8, minimo=15.0, extra_pts=6.5
-        )
+        ws.row_dimensions[fila].height = calcular_alto_fila_texto_real(txt, ancho_caracteres=ancho_chars_v, alto_linea=8.4, margen_extra=3.0, minimo=13.0)
 
     # 1. Filtrar fotos activas y ordenarlas estrictamente por bloque (1 al 7)
     fotos_filtradas = sorted(
@@ -449,46 +455,38 @@ def construir_excel_bytes(
         contadores_bloque[b] = contadores_bloque.get(b, 0) + 1
         c["codigo"] = f"{b}.{contadores_bloque[b]:02d}"
 
-    for merge in list(ws.merged_cells.ranges):
-        if merge.min_row >= 27:
-            try:
-                ws.unmerge_cells(str(merge))
-            except KeyError:
-                ws.merged_cells.ranges.remove(merge)
+    # Limpiar filas antiguas desde la fila 27 de forma segura
+    descombinar_rango_seguro(ws, fila_desde=27)
     if ws.max_row >= 27:
         ws.delete_rows(27, ws.max_row - 26)
 
     thin = Side(border_style="thin", color="000000")
     border_all = Border(left=thin, right=thin, top=thin, bottom=thin)
+    fill_header_item = PatternFill(start_color="B4C6E7", end_color="B4C6E7", fill_type="solid")
     fill_item = PatternFill(start_color="D9E1F2", end_color="D9E1F2", fill_type="solid")
-    fill_rojo = PatternFill(start_color="C00000", end_color="C00000", fill_type="solid")
+    fill_rojo_firma = PatternFill(start_color="C00000", end_color="C00000", fill_type="solid")
     font_item = Font(name="Calibri", size=6, bold=True)
     font_desc = Font(name="Calibri", size=6, bold=True)
-    font_rojo_header = Font(name="Calibri", size=7, bold=True, color="FFFFFF")
+    font_firma_header = Font(name="Calibri", size=7, bold=True, color="FFFFFF")
 
     ws.row_breaks = RowBreak()
 
-    alto_superior_pts = sum(
-        (ws.row_dimensions[r].height or 16.0) for r in range(1, 27)
-    )
-    CAPACIDAD_HOJA_1_PTS = 740.0
-
+    altura_superior_pts = sum((ws.row_dimensions[r].height or 16.0) for r in range(1, 27))
     ALTO_FILA_IMG = 96.0
     ALTO_BLOQUE_IMG = ALTO_FILA_IMG * 2.0
-    ALTO_FILA_HDR = 12.0
-    ALTO_FILA_DESC = 24.0
-    ALTO_SEPARADOR = 6.0
+    ALTO_FILA_HDR = 13.0
+    ALTO_FILA_DESC = 20.0
+    ALTO_SEPARADOR = 5.0
     ALTO_TARJETA_COMPLETA = ALTO_BLOQUE_IMG + ALTO_FILA_HDR + ALTO_FILA_DESC + ALTO_SEPARADOR
 
-    filas_en_pag_1 = 2 if (alto_superior_pts + 2 * ALTO_TARJETA_COMPLETA <= CAPACIDAD_HOJA_1_PTS) else 1
+    CAPACIDAD_PAG_1 = 760.0
+    filas_en_pag_1 = 2 if (altura_superior_pts + 2 * ALTO_TARJETA_COMPLETA) <= CAPACIDAD_PAG_1 else 1
 
     fila_actual = 27
     total_filas_fotos = math.ceil(len(cuadros) / 2)
 
     for num_fila_foto, idx in enumerate(range(0, len(cuadros), 2)):
-        if num_fila_foto == filas_en_pag_1 or (
-            num_fila_foto > filas_en_pag_1 and (num_fila_foto - filas_en_pag_1) % 3 == 0
-        ):
+        if num_fila_foto == filas_en_pag_1 or (num_fila_foto > filas_en_pag_1 and (num_fila_foto - filas_en_pag_1) % 3 == 0):
             ws.row_breaks.append(Break(id=fila_actual - 1))
 
         par = cuadros[idx:idx+2]
@@ -497,31 +495,31 @@ def construir_excel_bytes(
         ws.row_dimensions[fila_actual + 2].height = ALTO_FILA_HDR
         ws.row_dimensions[fila_actual + 3].height = ALTO_FILA_DESC
 
-        # Tarjeta izquierda (A:E) | Separador central (F) | Tarjeta derecha (G:L)
         for lado in range(2):
             col_item = "A" if lado == 0 else "G"
             col_desc_ini = "B" if lado == 0 else "H"
             col_desc_fin = "E" if lado == 0 else "L"
             cols_bloque = ["A", "B", "C", "D", "E"] if lado == 0 else ["G", "H", "I", "J", "K", "L"]
-            col_indices = range(1, 6) if lado == 0 else range(7, 13)
 
             ws.merge_cells(f"{col_item}{fila_actual}:{col_desc_fin}{fila_actual+1}")
 
             fila_hdr = fila_actual + 2
-            ws[f"{col_item}{fila_hdr}"] = "ÍTEM"
-            ws[f"{col_item}{fila_hdr}"].fill = fill_item
-            ws[f"{col_item}{fila_hdr}"].font = font_item
-            ws[f"{col_item}{fila_hdr}"].alignment = Alignment(horizontal="center", vertical="center")
-
-            ws[f"{col_desc_ini}{fila_hdr}"] = "PARTIDA"
-            ws[f"{col_desc_ini}{fila_hdr}"].fill = fill_item
-            ws[f"{col_desc_ini}{fila_hdr}"].font = font_item
-            ws[f"{col_desc_ini}{fila_hdr}"].alignment = Alignment(horizontal="center", vertical="center")
-            ws.merge_cells(f"{col_desc_ini}{fila_hdr}:{col_desc_fin}{fila_hdr}")
-
             fila_desc = fila_actual + 3
+
             if lado < len(par):
                 cuadro = par[lado]
+
+                ws[f"{col_item}{fila_hdr}"] = "ÍTEM"
+                ws[f"{col_item}{fila_hdr}"].fill = fill_header_item
+                ws[f"{col_item}{fila_hdr}"].font = font_item
+                ws[f"{col_item}{fila_hdr}"].alignment = Alignment(horizontal="center", vertical="center")
+
+                ws[f"{col_desc_ini}{fila_hdr}"] = "PARTIDA"
+                ws[f"{col_desc_ini}{fila_hdr}"].fill = fill_header_item
+                ws[f"{col_desc_ini}{fila_hdr}"].font = font_item
+                ws[f"{col_desc_ini}{fila_hdr}"].alignment = Alignment(horizontal="center", vertical="center")
+                ws.merge_cells(f"{col_desc_ini}{fila_hdr}:{col_desc_fin}{fila_hdr}")
+
                 ws[f"{col_item}{fila_desc}"] = cuadro["codigo"]
                 ws[f"{col_item}{fila_desc}"].fill = fill_item
                 ws[f"{col_item}{fila_desc}"].font = font_item
@@ -559,14 +557,15 @@ def construir_excel_bytes(
                         cols_bloque,
                         fila_actual,
                         ALTO_BLOQUE_IMG,
-                        margen_px=18
+                        margen_px=16
                     )
             else:
-                ws.merge_cells(f"{col_desc_ini}{fila_desc}:{col_desc_fin}{fila_desc}")
+                ws.merge_cells(f"{col_item}{fila_hdr}:{col_desc_fin}{fila_hdr}")
+                ws.merge_cells(f"{col_item}{fila_desc}:{col_desc_fin}{fila_desc}")
 
-            for r in range(fila_actual, fila_actual + 4):
-                for c in col_indices:
-                    ws.cell(row=r, column=c).border = border_all
+        for r in range(fila_actual, fila_actual + 4):
+            for c in [1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12]:
+                ws.cell(row=r, column=c).border = border_all
 
         fila_sep = fila_actual + 4
         ws.row_dimensions[fila_sep].height = ALTO_SEPARADOR
@@ -574,7 +573,7 @@ def construir_excel_bytes(
 
     if total_filas_fotos <= filas_en_pag_1:
         filas_en_ultima_pag = total_filas_fotos
-        limite_filas_con_firma = 1 if filas_en_pag_1 == 2 else 0
+        limite_filas_con_firma = filas_en_pag_1 - 1
     else:
         filas_en_ultima_pag = (total_filas_fotos - filas_en_pag_1) % 3 or 3
         limite_filas_con_firma = 2
@@ -582,31 +581,30 @@ def construir_excel_bytes(
     if filas_en_ultima_pag > limite_filas_con_firma:
         ws.row_breaks.append(Break(id=fila_actual - 1))
 
-    # Bloque de firmas compacto (15 pts + 34 pts)
     ws.row_dimensions[fila_actual].height = 15
     ws[f"A{fila_actual}"] = f"ELABORADO POR (CONTRATISTA - {ws['C9'].value})"
     ws[f"G{fila_actual}"] = "CONFORMIDAD / SUPERVISIÓN"
-    ws[f"A{fila_actual}"].font = font_rojo_header
-    ws[f"G{fila_actual}"].font = font_rojo_header
-    ws[f"A{fila_actual}"].fill = fill_rojo
-    ws[f"G{fila_actual}"].fill = fill_rojo
+    ws[f"A{fila_actual}"].fill = fill_rojo_firma
+    ws[f"G{fila_actual}"].fill = fill_rojo_firma
+    ws[f"A{fila_actual}"].font = font_firma_header
+    ws[f"G{fila_actual}"].font = font_firma_header
     ws[f"A{fila_actual}"].alignment = Alignment(horizontal="center", vertical="center")
     ws[f"G{fila_actual}"].alignment = Alignment(horizontal="center", vertical="center")
     ws.merge_cells(f"A{fila_actual}:E{fila_actual}")
     ws.merge_cells(f"G{fila_actual}:L{fila_actual}")
 
     ws.row_dimensions[fila_actual + 1].height = 34
-    ws[f"A{fila_actual+1}"] = f"____________________________________\n{ws['H10'].value}\n{ws['C9'].value}"
-    ws[f"G{fila_actual+1}"] = "____________________________________\nSUPERVISOR / CLIENTE\nFIRMA Y SELLO"
-    ws[f"A{fila_actual+1}"].font = Font(name="Calibri", size=6, bold=True)
-    ws[f"G{fila_actual+1}"].font = Font(name="Calibri", size=6, bold=True)
+    ws[f"A{fila_actual+1}"] = f"_________________________________________\n{ws['H10'].value}\n{ws['C9'].value}"
+    ws[f"G{fila_actual+1}"] = "_________________________________________\nSUPERVISOR / CLIENTE\nFIRMA Y SELLO"
+    ws[f"A{fila_actual+1}"].font = Font(name="Calibri", size=6, bold=False)
+    ws[f"G{fila_actual+1}"].font = Font(name="Calibri", size=6, bold=False)
     ws[f"A{fila_actual+1}"].alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
     ws[f"G{fila_actual+1}"].alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
     ws.merge_cells(f"A{fila_actual+1}:E{fila_actual+1}")
     ws.merge_cells(f"G{fila_actual+1}:L{fila_actual+1}")
 
     for r in [fila_actual, fila_actual + 1]:
-        for c in list(range(1, 6)) + list(range(7, 13)):
+        for c in [1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12]:
             ws.cell(row=r, column=c).border = border_all
 
     ws.sheet_properties.pageSetUpPr.fitToPage = True
@@ -616,8 +614,8 @@ def construir_excel_bytes(
     ws.page_setup.paperSize = ws.PAPERSIZE_A4
     ws.page_margins.left = 0.20
     ws.page_margins.right = 0.20
-    ws.page_margins.top = 0.25
-    ws.page_margins.bottom = 0.25
+    ws.page_margins.top = 0.22
+    ws.page_margins.bottom = 0.22
     ws.page_margins.header = 0.08
     ws.page_margins.footer = 0.08
     ws.print_options.horizontalCentered = True
@@ -700,7 +698,7 @@ if "resultado" in st.session_state:
     )
 
     seleccionadas_final = sum(1 for f in fotos_editadas if f.get("incluir", True))
-    st.info(f"📸 Se incluirán **{seleccionadas_final} fotografías** centradas con margen interno de 18 px.")
+    st.info(f"📸 Se incluirán **{seleccionadas_final} fotografías** centradas con separación limpia entre tarjetas.")
 
     col_btn1, col_btn2 = st.columns(2)
     with col_btn1:
